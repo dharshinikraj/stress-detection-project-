@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+from functools import lru_cache
 from pathlib import Path
 
 import joblib
@@ -18,6 +19,7 @@ SCALER_PATH = BASE_DIR / "model" / "scaler.pkl"
 INFERENCE_CONFIG_PATH = BASE_DIR / "model" / "inference_config.json"
 
 
+@lru_cache(maxsize=1)
 def load_artifacts():
 	model = joblib.load(MODEL_PATH)
 	encoder = joblib.load(ENCODER_PATH)
@@ -25,10 +27,11 @@ def load_artifacts():
 	return model, encoder, scaler
 
 
+@lru_cache(maxsize=1)
 def load_inference_config():
 	if not INFERENCE_CONFIG_PATH.exists():
 		return {
-			"decision_threshold": 0.5,
+			"decision_threshold": 0.2,
 			"neutral_label": "neutral",
 			"stressed_label": "stressed",
 		}

@@ -26,6 +26,11 @@ def script():
     return send_from_directory(web_dir, "script.js")
 
 
+@app.route("/styles.css")
+def styles():
+    return send_from_directory(web_dir, "styles.css")
+
+
 @app.route("/favicon.ico")
 def favicon():
     favicon_path = os.path.join(web_dir, "favicon.ico")

@@ -1,5 +1,5 @@
 {
-  "decision_threshold": 0.5,
+  "decision_threshold": 0.2,
   "neutral_label": "neutral",
   "stressed_label": "stressed"
 }

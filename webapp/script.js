@@ -2,38 +2,93 @@ let recordedBlob = null;
 let recordedMimeType = "audio/webm";
 
 const uploadInput = document.getElementById("upload");
+const fileName = document.getElementById("fileName");
 const result = document.getElementById("result");
 const stressMeter = document.getElementById("stressMeter");
 const stressMeterText = document.getElementById("stressMeterText");
+const stressValue = document.getElementById("stressValue");
+const scoreRing = document.getElementById("scoreRing");
+const statusPill = document.getElementById("statusPill");
 const recordButton = document.getElementById("record");
 const stopButton = document.getElementById("stop");
 const predictButton = document.getElementById("predict");
+const dropzone = document.getElementById("dropzone");
 
-let mediaRecorder;
-let audioChunks = [];
+let recordingStream;
+let recordingContext;
+let sourceNode;
+let processorNode;
+let pcmChunks = [];
+let recordedSampleRate = 48000;
 const PREDICT_ENDPOINT = window.location.protocol === "file:"
     ? "http://127.0.0.1:5000/predict"
     : "/predict";
 
+function setStatus(state, message) {
+    if (!statusPill) {
+        return;
+    }
+
+    statusPill.textContent = message;
+    statusPill.dataset.state = state;
+}
+
 function setResult(message) {
-    result.innerText = message;
+    result.textContent = message;
 }
 
 function setStressMeter(score) {
     const safeScore = Math.max(0, Math.min(100, Number(score) || 0));
+
     if (stressMeter) {
         stressMeter.value = safeScore;
     }
+
+    if (scoreRing) {
+        scoreRing.style.setProperty("--score", safeScore);
+    }
+
+    if (stressValue) {
+        stressValue.textContent = safeScore.toFixed(0);
+    }
+
     if (stressMeterText) {
-        stressMeterText.innerText = "Stress Level: " + safeScore.toFixed(1) + " / 100";
+        stressMeterText.textContent = "Stress level: " + safeScore.toFixed(1) + " / 100";
     }
 }
 
-// ── WAV encoder helpers ────────────────────────────────────────────────────────
+function setFileLabel(file) {
+    if (!fileName) {
+        return;
+    }
+
+    fileName.textContent = file ? file.name : "No file selected";
+}
+
+function setButtonState(isRecording) {
+    recordButton.disabled = isRecording;
+    stopButton.disabled = !isRecording;
+    predictButton.disabled = isRecording;
+
+    if (dropzone) {
+        dropzone.classList.toggle("is-active", isRecording);
+    }
+}
+
+function syncUploadSelection(file) {
+    if (!file || (file.type && file.type !== "audio/wav" && !file.name.toLowerCase().endsWith(".wav"))) {
+        return;
+    }
+
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    uploadInput.files = transfer.files;
+    setFileLabel(file);
+}
 
 function writeString(view, offset, str) {
-    for (let i = 0; i < str.length; i++) {
-        view.setUint8(offset + i, str.charCodeAt(i));
+    for (let index = 0; index < str.length; index += 1) {
+        view.setUint8(offset + index, str.charCodeAt(index));
     }
 }
 
@@ -60,131 +115,155 @@ function encodeWav(samples, numChannels, sampleRate) {
     view.setUint32(40, dataSize, true);
 
     let offset = 44;
-    for (let i = 0; i < samples.length; i++, offset += 2) {
-        view.setInt16(offset, samples[i], true);
+    for (let index = 0; index < samples.length; index += 1, offset += 2) {
+        view.setInt16(offset, samples[index], true);
     }
+
     return buffer;
 }
 
-async function blobToWavBlob(blob) {
-    const arrayBuffer = await blob.arrayBuffer();
-    const audioContext = new AudioContext();
-    const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
-    await audioContext.close();
+function mergePcmChunks(chunks) {
+    const totalLength = chunks.reduce(function (sum, chunk) {
+        return sum + chunk.length;
+    }, 0);
 
-    const numFrames = audioBuffer.length;
-    const sampleRate = audioBuffer.sampleRate;
+    const merged = new Float32Array(totalLength);
+    let offset = 0;
 
-    // Mix down to mono
-    const monoData = new Float32Array(numFrames);
-    for (let ch = 0; ch < audioBuffer.numberOfChannels; ch++) {
-        const channelData = audioBuffer.getChannelData(ch);
-        for (let i = 0; i < numFrames; i++) {
-            monoData[i] += channelData[i] / audioBuffer.numberOfChannels;
-        }
-    }
+    chunks.forEach(function (chunk) {
+        merged.set(chunk, offset);
+        offset += chunk.length;
+    });
 
-    // Convert float32 → int16
-    const pcm16 = new Int16Array(numFrames);
-    for (let i = 0; i < numFrames; i++) {
-        const s = Math.max(-1, Math.min(1, monoData[i]));
-        pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-    }
-
-    const wavBuffer = encodeWav(pcm16, 1, sampleRate);
-    return new Blob([wavBuffer], { type: "audio/wav" });
+    return merged;
 }
 
-// ── Recording ──────────────────────────────────────────────────────────────────
+function floatToInt16(floatSamples) {
+    const pcm16 = new Int16Array(floatSamples.length);
+    for (let index = 0; index < floatSamples.length; index += 1) {
+        const sample = Math.max(-1, Math.min(1, floatSamples[index]));
+        pcm16[index] = sample < 0 ? sample * 0x8000 : sample * 0x7FFF;
+    }
+    return pcm16;
+}
 
 recordButton.onclick = async function () {
-
     try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        setStatus("recording", "Recording");
+        setButtonState(true);
 
-        const preferredMimeTypes = [
-            "audio/webm;codecs=opus",
-            "audio/webm",
-            "audio/ogg;codecs=opus",
-            "audio/ogg"
-        ];
-
-        const supportedMimeType = preferredMimeTypes.find(function (type) {
-            return MediaRecorder.isTypeSupported(type);
+        recordingStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+                echoCancellation: false,
+                noiseSuppression: false,
+                autoGainControl: false,
+                channelCount: 1,
+                sampleRate: 48000
+            }
         });
 
-        mediaRecorder = supportedMimeType
-            ? new MediaRecorder(stream, { mimeType: supportedMimeType })
-            : new MediaRecorder(stream);
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) {
+            throw new Error("Web Audio API is not supported in this browser.");
+        }
 
-        audioChunks = [];
+        recordingContext = new AudioContextClass({ sampleRate: 48000 });
+        recordedSampleRate = recordingContext.sampleRate || 48000;
+        sourceNode = recordingContext.createMediaStreamSource(recordingStream);
+        processorNode = recordingContext.createScriptProcessor(4096, 1, 1);
+
+        pcmChunks = [];
         recordedBlob = null;
+        recordedMimeType = "audio/wav";
 
-        mediaRecorder.ondataavailable = function (event) {
-            if (event.data && event.data.size > 0) {
-                audioChunks.push(event.data);
+        processorNode.onaudioprocess = function (event) {
+            if (!event.inputBuffer || event.inputBuffer.numberOfChannels < 1) {
+                return;
             }
+
+            const channel = event.inputBuffer.getChannelData(0);
+            pcmChunks.push(new Float32Array(channel));
         };
 
-        mediaRecorder.onstop = function () {
-            recordedMimeType = mediaRecorder.mimeType || "audio/webm";
-            recordedBlob = new Blob(audioChunks, { type: recordedMimeType });
-            stream.getTracks().forEach(function (track) {
+        sourceNode.connect(processorNode);
+        processorNode.connect(recordingContext.destination);
+
+        setResult("Recording in progress. Speak clearly, then stop when finished.");
+    } catch (error) {
+        setStatus("error", "Microphone blocked");
+        setResult("Microphone access failed. Check browser permissions and try again.");
+        setStressMeter(0);
+        if (recordingStream) {
+            recordingStream.getTracks().forEach(function (track) {
                 track.stop();
             });
-            setResult("Recording ready. Click Predict Stress.");
-        };
-
-        mediaRecorder.start();
-        setResult("Recording...");
-    } catch (error) {
-        setResult("Microphone access failed");
-        setStressMeter(0);
+        }
+        setButtonState(false);
     }
-
 };
-
 
 stopButton.onclick = function () {
-
-    if (mediaRecorder && mediaRecorder.state !== "inactive") {
-        mediaRecorder.stop();
+    if (!recordingContext) {
+        return;
     }
 
+    if (sourceNode) {
+        sourceNode.disconnect();
+    }
+
+    if (processorNode) {
+        processorNode.disconnect();
+        processorNode.onaudioprocess = null;
+    }
+
+    if (recordingStream) {
+        recordingStream.getTracks().forEach(function (track) {
+            track.stop();
+        });
+    }
+
+    recordingContext.close();
+    recordingContext = null;
+
+    if (!pcmChunks.length) {
+        setStatus("error", "No audio captured");
+        setResult("No audio was captured. Please try recording again.");
+        setButtonState(false);
+        return;
+    }
+
+    const mergedSamples = mergePcmChunks(pcmChunks);
+    const pcm16 = floatToInt16(mergedSamples);
+    const wavBuffer = encodeWav(pcm16, 1, recordedSampleRate);
+    recordedBlob = new Blob([wavBuffer], { type: "audio/wav" });
+    recordedMimeType = "audio/wav";
+    pcmChunks = [];
+
+    setStatus("ready", "Recording ready");
+    setResult("Recording ready. Click Analyze audio.");
+    predictButton.disabled = false;
+    recordButton.disabled = false;
+    stopButton.disabled = true;
 };
 
-
 predictButton.onclick = async function () {
-
     let audioToSend;
 
     if (uploadInput.files.length > 0) {
-
         audioToSend = uploadInput.files[0];
-
     } else if (recordedBlob) {
-
-        try {
-            setResult("Converting recording to WAV...");
-            const wavBlob = await blobToWavBlob(recordedBlob);
-            audioToSend = new File([wavBlob], "recording.wav", { type: "audio/wav" });
-        } catch (convErr) {
-            setResult("Failed to convert recording: " + (convErr.message || convErr));
-            return;
-        }
-
+        audioToSend = new File([recordedBlob], "recording.wav", { type: "audio/wav" });
     } else {
-
-        setResult("Please upload or record audio first");
+        setStatus("idle", "No audio selected");
+        setResult("Please upload or record audio first.");
         return;
-
     }
 
     const formData = new FormData();
     formData.append("audio", audioToSend, audioToSend.name);
 
     try {
-
+        setStatus("analyzing", "Analyzing audio");
         setResult("Sending audio for prediction...");
 
         const response = await fetch(PREDICT_ENDPOINT, {
@@ -221,14 +300,60 @@ predictButton.onclick = async function () {
         const stressScore = data.stress_score !== undefined ? Number(data.stress_score) : 0;
         setStressMeter(stressScore);
 
-        const conf = data.confidence !== undefined ? ` (${data.confidence}% confidence)` : "";
-        setResult("Prediction: " + data.prediction + conf + " | Stress Score: " + stressScore.toFixed(1) + "/100");
-
+        const confidenceSuffix = data.confidence !== undefined ? ` (${data.confidence}% confidence)` : "";
+        setStatus("ready", data.prediction);
+        setResult("Prediction: " + data.prediction + confidenceSuffix + " | Stress score: " + stressScore.toFixed(1) + "/100");
     } catch (error) {
-
+        setStatus("error", "Prediction failed");
         setResult("Request failed: " + (error.message || "Unknown error"));
         setStressMeter(0);
-
     }
-
 };
+
+uploadInput.addEventListener("change", function () {
+    setFileLabel(uploadInput.files[0]);
+
+    if (uploadInput.files.length > 0) {
+        setStatus("ready", "File loaded");
+        setResult("File loaded. Click Analyze audio.");
+    }
+});
+
+if (dropzone) {
+    ["dragenter", "dragover"].forEach(function (eventName) {
+        dropzone.addEventListener(eventName, function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+            dropzone.classList.add("is-drop-target");
+        });
+    });
+
+    ["dragleave", "dragend", "drop"].forEach(function (eventName) {
+        dropzone.addEventListener(eventName, function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+            dropzone.classList.remove("is-drop-target");
+        });
+    });
+
+    dropzone.addEventListener("drop", function (event) {
+        const droppedFile = event.dataTransfer && event.dataTransfer.files ? event.dataTransfer.files[0] : null;
+
+        if (!droppedFile) {
+            return;
+        }
+
+        if (!droppedFile.name.toLowerCase().endsWith(".wav") && droppedFile.type !== "audio/wav") {
+            setStatus("error", "Only WAV files supported");
+            setResult("Please drop a .wav file.");
+            return;
+        }
+
+        syncUploadSelection(droppedFile);
+        setStatus("ready", "File loaded");
+        setResult("File loaded. Click Analyze audio.");
+    });
+}
+
+setButtonState(false);
+setStressMeter(0);

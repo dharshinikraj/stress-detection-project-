@@ -1,33 +1,99 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Speech Stress Detector</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="stylesheet" href="/styles.css">
 </head>
+<body>
+<div class="page-shell">
+	<div class="ambient ambient-one"></div>
+	<div class="ambient ambient-two"></div>
 
-<body style="font-family:Arial;text-align:center;margin-top:40px;">
+	<main class="app-grid">
+		<section class="hero card">
+			<div class="eyebrow">Speech Stress Detector</div>
+			<h1>Turn a short voice clip into a clear stress reading.</h1>
+			<p class="hero-copy">
+				Record from the microphone or upload a WAV file. The model returns a stress label,
+				a confidence score, and a 0-100 stress estimate in one pass.
+			</p>
+			<div class="hero-metrics">
+				<div class="metric-tile">
+					<span class="metric-value">WAV</span>
+					<span class="metric-label">Accepted format</span>
+				</div>
+				<div class="metric-tile">
+					<span class="metric-value">Live</span>
+					<span class="metric-label">Mic capture</span>
+				</div>
+				<div class="metric-tile">
+					<span class="metric-value">Instant</span>
+					<span class="metric-label">Prediction flow</span>
+				</div>
+			</div>
+		</section>
 
-<h2>Speech Stress Detector</h2>
+		<section class="controls-grid">
+			<article class="card control-card">
+				<div class="card-heading">
+					<span class="section-tag">Capture</span>
+					<h2>Use your microphone</h2>
+				</div>
+				<p class="card-copy">Start a recording, speak for a few seconds, then stop and analyze the clip.</p>
+				<div class="button-row">
+					<button id="record" class="button button-primary">Start Recording</button>
+					<button id="stop" class="button button-secondary">Stop Recording</button>
+				</div>
+				<p class="helper-text">The browser recording is converted to WAV before it is sent to the model.</p>
+			</article>
 
-<button id="record">Start Recording</button>
-<button id="stop">Stop Recording</button>
+			<article class="card control-card">
+				<div class="card-heading">
+					<span class="section-tag">Upload</span>
+					<h2>Or choose a WAV file</h2>
+				</div>
+				<p class="card-copy">Browse for a file or drop one into the target below.</p>
+				<label class="dropzone" for="upload" id="dropzone">
+					<input type="file" id="upload" accept=".wav,audio/wav" class="file-input">
+					<span class="dropzone-kicker">Select audio</span>
+					<strong class="dropzone-title">Choose a .wav file</strong>
+					<span class="dropzone-subtitle">Click to browse or drag and drop a file here.</span>
+					<span class="file-name" id="fileName">No file selected</span>
+				</label>
+				<button id="predict" class="button button-accent">Analyze audio</button>
+			</article>
+		</section>
 
-<br><br>
-
-<input type="file" id="upload" accept=".wav,audio/wav">
-
-<br><br>
-
-<button id="predict">Predict Stress</button>
-
-	<p id="result"></p>
-	<div style="width:320px;max-width:90%;margin:8px auto;">
-		<meter id="stressMeter" min="0" max="100" value="0" style="width:100%;height:20px;"></meter>
-		<p id="stressMeterText" style="margin:6px 0 0 0;font-size:0.92em;">Stress Level: 0 / 100</p>
-	</div>
-	<p style="font-size:0.82em;color:#888;margin-top:4px;">Note: model trained on studio recordings — microphone accuracy may vary.</p>
+		<section class="card insight-card">
+			<div class="card-heading">
+				<span class="section-tag">Result</span>
+				<h2>Model output</h2>
+			</div>
+			<div class="status-row">
+				<span class="status-pill" id="statusPill">Idle</span>
+				<span class="status-note">Ready for a recording or upload</span>
+			</div>
+			<div class="score-layout">
+				<div class="score-ring" id="scoreRing" style="--score:0;">
+					<div class="score-ring-inner">
+						<span class="score-value" id="stressValue">0</span>
+						<span class="score-caption">out of 100</span>
+					</div>
+				</div>
+				<div class="score-copy">
+					<p id="result" class="result-copy" aria-live="polite">Upload a WAV file or record audio to begin.</p>
+					<meter id="stressMeter" min="0" max="100" value="0"></meter>
+					<p id="stressMeterText" class="meter-caption">Stress level: 0 / 100</p>
+					<p class="footnote">Best results come from clean speech with minimal background noise.</p>
+				</div>
+			</div>
+		</section>
+	</main>
+</div>
 
 <script src="script.js"></script>
-
 </body>
 </html>
